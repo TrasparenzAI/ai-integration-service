@@ -20,11 +20,13 @@ import io.modelcontextprotocol.client.McpSyncClient;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.mcp.SyncMcpToolCallbackProvider;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.context.config.annotation.RefreshScope;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.util.ArrayList;
 import java.util.List;
 
 @Configuration
@@ -34,35 +36,38 @@ public class ChatConfig {
     @Value("${ai.systemPrompt}")
     String SYSTEM_PROMPT;
 
-    @Value("${spring.ai.mcp.client.enabled:false}")
-    boolean mcpClientEnabled;
-
-    @Value("${ai.mcp.dvns.enabled:false}")
-    boolean dvnsEnabled;
-
     @Value("${ai.mcp.dvns.system-prompt:}")
     String dvnsSystemPrompt;
 
+    /**
+     * Tool di tutti i client MCP: quelli creati all'avvio dall'autoconfigurazione Spring AI
+     * piu' (se attivo) quello di DoveVannoINostriSoldi, che e' in refresh scope e quindi
+     * segue {@code ai.mcp.dvns.enabled} a ogni {@code /actuator/refresh}.
+     */
     @Bean
     @RefreshScope
-    public SyncMcpToolCallbackProvider mcpToolCallbackProvider(List<McpSyncClient> mcpClients) {
+    public SyncMcpToolCallbackProvider mcpToolCallbackProvider(ObjectProvider<List<McpSyncClient>> mcpClients,
+                                                               DvnsMcpClient dvnsMcpClient) {
+        var clients = new ArrayList<>(mcpClients.getIfAvailable(List::of));
+        dvnsMcpClient.client().ifPresent(clients::add);
         return SyncMcpToolCallbackProvider.builder()
-                .mcpClients(mcpClients)
+                .mcpClients(clients)
                 .build();
     }
 
     @Bean
     @RefreshScope
-    ChatClient chatClient(ChatClient.Builder chatClientBuilder) {
+    ChatClient chatClient(ChatClient.Builder chatClientBuilder, DvnsMcpClient dvnsMcpClient) {
         // Niente defaultToolCallbacks qui — li passiamo per request
         return chatClientBuilder
-                .defaultSystem(systemPrompt(SYSTEM_PROMPT, mcpClientEnabled && dvnsEnabled, dvnsSystemPrompt))
+                .defaultSystem(systemPrompt(SYSTEM_PROMPT, dvnsMcpClient.client().isPresent(), dvnsSystemPrompt))
                 .build();
     }
 
     /**
      * Aggiunge al system prompt la regola sull'uso dei tool di DoveVannoINostriSoldi
-     * solo quando il relativo MCP server e' attivo: altrimenti il modello riceverebbe
+     * solo quando il relativo MCP server e' effettivamente collegato (flag attivo e
+     * server raggiungibile al momento dell'ultimo refresh): altrimenti il modello riceverebbe
      * istruzioni su tool che non esistono.
      */
     static String systemPrompt(String basePrompt, boolean dvnsActive, String dvnsPrompt) {

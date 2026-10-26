@@ -94,12 +94,17 @@ Suggerimento: puoi definire quanti server vuoi con ID diversi (`tools`, `public_
 
 **MCP server di DoveVannoINostriSoldi.** È disponibile, disattivato di default, l'MCP server
 pubblico di [DoveVannoINostriSoldi](https://www.dovevannoinostrisoldi.com) (dati di finanza
-pubblica, read-only). Per attivarlo, oltre a `spring.ai.mcp.client.enabled=true`:
+pubblica, read-only). Per attivarlo:
 
 ```
 ai.mcp.dvns.enabled=true
 ```
 
+Il flag viene riletto a ogni `POST /actuator/refresh`, senza riavviare il servizio: al refresh
+il client MCP viene chiuso e, se il flag è `true`, ricreato e inizializzato (se il server non è
+raggiungibile l'errore compare nel log del refresh e i suoi tool restano assenti fino al refresh
+successivo). Questo server è indipendente da `spring.ai.mcp.client.enabled` e dalle
+`spring.ai.mcp.client.*.connections`, che sono lette dall'autoconfigurazione solo all'avvio.
 URL ed endpoint hanno già un default in `application.properties` (`ai.mcp.dvns.url`,
 `ai.mcp.dvns.endpoint`). A differenza degli altri MCP server, a questo non viene inviato nessun
 token OAuth2 (né il JWT dell'utente né quello `client_credentials`).
@@ -107,7 +112,8 @@ Quando il server è attivo, al system prompt viene aggiunta la regola sull'uso d
 (`ai.mcp.dvns.system-prompt`); quando è disattivato la regola non viene inviata al modello.
 Alcuni tool restituiscono risposte più grandi del limite di default dei codec Spring (256KB):
 la dimensione massima di una risposta è configurabile con `ai.mcp.dvns.max-in-memory-size`
-(default `4MB` in `application.properties`).
+(default `4MB` in `application.properties`); il timeout delle richieste con
+`ai.mcp.dvns.request-timeout` (default `20s`).
 
 4) Configura Ollama in locale (già presente):
 

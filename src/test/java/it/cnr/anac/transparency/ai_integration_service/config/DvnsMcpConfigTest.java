@@ -18,12 +18,12 @@ package it.cnr.anac.transparency.ai_integration_service.config;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import io.modelcontextprotocol.client.McpClient;
-import io.modelcontextprotocol.spec.McpClientTransport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.ai.mcp.client.common.autoconfigure.NamedClientMcpTransport;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.mcp.SyncMcpToolCallbackProvider;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.util.TestPropertyValues;
@@ -35,27 +35,25 @@ import org.springframework.web.reactive.function.client.WebClient;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 /**
  * Verifica l'attivazione dell'MCP server di DoveVannoINostriSoldi tramite
  * {@code ai.mcp.dvns.enabled}, la sua rilettura dopo un refresh dello scope
- * (equivalente di {@code /actuator/refresh}) e che verso di esso non venga inviato
+ * (equivalente di {@code /actuator/refresh}), che i suoi tool arrivino al
+ * {@link SyncMcpToolCallbackProvider} usato dalla chat e che verso di esso non venga inviato
  * l'header {@code Authorization}, anche in presenza del {@link WebClient.Builder}
  * con filtro OAuth2 definito in {@code SecurityConfig}.
  * <p>
- * Il bean {@code dvnsMcpTransport} e' {@code @RefreshScope}, quindi e' esposto tramite
- * un proxy che perde il tipo generico {@code List<NamedClientMcpTransport>}: nei test
- * viene recuperato per nome e non per tipo generico.
- * <p>
- * Il transport viene usato da un vero client MCP contro un server HTTP locale che
+ * Il client MCP e' un vero {@code McpSyncClient} contro un server HTTP locale che
  * registra gli header ricevuti. Viene verificato anche che le risposte piu' grandi
  * del limite di default dei codec (256KB) vengano lette: il payload grande sta nella
  * risposta a {@code tools/list} e non in quella a {@code initialize}, che il client
@@ -65,8 +63,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class DvnsMcpConfigTest {
 
     private static final String BEARER = "Bearer token-che-non-deve-uscire";
-
-    private static final String BEAN_NAME = "dvnsMcpTransport";
 
     private static final Pattern REQUEST_ID = Pattern.compile("\"id\"\\s*:\\s*(\"[^\"]*\"|\\d+)");
 
@@ -92,7 +88,8 @@ class DvnsMcpConfigTest {
                         next.exchange(ClientRequest.from(request).header("Authorization", BEARER).build())))
                 .withPropertyValues(
                         "ai.mcp.dvns.url=http://localhost:" + server.getAddress().getPort(),
-                        "ai.mcp.dvns.endpoint=/api/mcp");
+                        "ai.mcp.dvns.endpoint=/api/mcp",
+                        "ai.mcp.dvns.request-timeout=5s");
     }
 
     @AfterEach
@@ -102,28 +99,19 @@ class DvnsMcpConfigTest {
 
     @Test
     void disabledByDefault() {
-        contextRunner.run(context -> assertThat(transports(context)).isEmpty());
+        contextRunner.run(context -> assertThat(dvns(context).client()).isEmpty());
     }
 
     @Test
-    void explicitlyDisabledYieldsNoTransports() {
+    void explicitlyDisabledYieldsNoClient() {
         contextRunner.withPropertyValues("ai.mcp.dvns.enabled=false")
-                .run(context -> assertThat(transports(context)).isEmpty());
+                .run(context -> assertThat(dvns(context).client()).isEmpty());
     }
 
     @Test
     void enabledServerReceivesNoAuthorizationHeader() {
         contextRunner.withPropertyValues("ai.mcp.dvns.enabled=true").run(context -> {
-            var transports = transports(context);
-            assertThat(transports).singleElement()
-                    .extracting(NamedClientMcpTransport::name).isEqualTo(DvnsMcpConfig.CONNECTION_NAME);
-
-            try (var client = McpClient.sync(transports.getFirst().transport())
-                    .requestTimeout(Duration.ofSeconds(5))
-                    .build()) {
-                client.initialize();
-            }
-
+            assertThat(dvns(context).client()).isPresent();
             assertThat(authorizationHeaders).isNotEmpty().allMatch(String::isEmpty);
         });
     }
@@ -131,65 +119,95 @@ class DvnsMcpConfigTest {
     @Test
     void refreshEnablesServerWhenPropertyChangesToTrue() {
         contextRunner.withPropertyValues("ai.mcp.dvns.enabled=false").run(context -> {
-            assertThat(transports(context)).isEmpty();
+            assertThat(dvns(context).client()).isEmpty();
 
             // senza refresh il valore precedente resta in cache
             TestPropertyValues.of("ai.mcp.dvns.enabled=true").applyTo(context);
-            assertThat(transports(context)).isEmpty();
+            assertThat(dvns(context).client()).isEmpty();
 
             context.getBean(RefreshScope.class).refreshAll();
 
-            assertThat(transports(context)).singleElement()
-                    .extracting(NamedClientMcpTransport::name).isEqualTo(DvnsMcpConfig.CONNECTION_NAME);
+            assertThat(dvns(context).client()).isPresent();
         });
     }
 
     @Test
     void refreshDisablesServerWhenPropertyChangesToFalse() {
         contextRunner.withPropertyValues("ai.mcp.dvns.enabled=true").run(context -> {
-            assertThat(transports(context)).hasSize(1);
+            assertThat(dvns(context).client()).isPresent();
 
             TestPropertyValues.of("ai.mcp.dvns.enabled=false").applyTo(context);
             context.getBean(RefreshScope.class).refreshAll();
 
-            assertThat(transports(context)).isEmpty();
+            assertThat(dvns(context).client()).isEmpty();
         });
+    }
+
+    @Test
+    void unreachableServerYieldsNoClientInsteadOfFailing() throws IOException {
+        int closedPort;
+        try (var socket = new ServerSocket(0)) {
+            closedPort = socket.getLocalPort();
+        }
+        contextRunner.withPropertyValues(
+                        "ai.mcp.dvns.enabled=true",
+                        "ai.mcp.dvns.url=http://localhost:" + closedPort,
+                        "ai.mcp.dvns.request-timeout=2s")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(dvns(context).client()).isEmpty();
+                });
+    }
+
+    /**
+     * Il caso che in produzione dava "No ToolCallback found for tool name: list_datasets":
+     * il flag passa a true con un refresh e i tool devono comparire nel provider della chat.
+     */
+    @Test
+    void refreshAddsDvnsToolsToChatToolCallbackProvider() {
+        contextRunner.withUserConfiguration(ChatConfig.class)
+                .withBean(ChatClient.Builder.class, () -> ChatClient.builder(mock(ChatModel.class)))
+                .withPropertyValues("ai.systemPrompt=base", "ai.mcp.dvns.enabled=false")
+                .run(context -> {
+                    assertThat(context.getBean(SyncMcpToolCallbackProvider.class).getToolCallbacks()).isEmpty();
+
+                    TestPropertyValues.of("ai.mcp.dvns.enabled=true").applyTo(context);
+                    context.getBean(RefreshScope.class).refreshAll();
+
+                    assertThat(context.getBean(SyncMcpToolCallbackProvider.class).getToolCallbacks())
+                            .singleElement()
+                            .satisfies(callback -> assertThat(callback.getToolDefinition().name()).isEqualTo("large"));
+
+                    TestPropertyValues.of("ai.mcp.dvns.enabled=false").applyTo(context);
+                    context.getBean(RefreshScope.class).refreshAll();
+
+                    assertThat(context.getBean(SyncMcpToolCallbackProvider.class).getToolCallbacks()).isEmpty();
+                });
     }
 
     @Test
     void readsResponsesLargerThanDefaultCodecLimit() {
         contextRunner.withPropertyValues("ai.mcp.dvns.enabled=true").run(context -> {
-            try (var client = McpClient.sync(transport(context))
-                    .requestTimeout(Duration.ofSeconds(5))
-                    .build()) {
-                client.initialize();
-                assertThat(client.listTools().tools()).singleElement()
-                        .satisfies(tool -> assertThat(tool.description()).hasSize(LARGE_RESPONSE_SIZE));
-            }
+            var client = dvns(context).client().orElseThrow();
+            assertThat(client.listTools().tools()).singleElement()
+                    .satisfies(tool -> assertThat(tool.description()).hasSize(LARGE_RESPONSE_SIZE));
         });
     }
 
     @Test
     void responsesOverMaxInMemorySizeAreNotRead() {
-        contextRunner.withPropertyValues("ai.mcp.dvns.enabled=true", "ai.mcp.dvns.max-in-memory-size=256KB")
+        contextRunner.withPropertyValues(
+                        "ai.mcp.dvns.enabled=true",
+                        "ai.mcp.dvns.max-in-memory-size=256KB",
+                        "ai.mcp.dvns.request-timeout=2s")
                 .run(context -> {
-                    try (var client = McpClient.sync(transport(context))
-                            .requestTimeout(Duration.ofSeconds(2))
-                            .build()) {
-                        client.initialize();
-                        assertThatThrownBy(client::listTools).isInstanceOf(RuntimeException.class);
-                    }
+                    var client = dvns(context).client().orElseThrow();
+                    assertThatThrownBy(client::listTools).isInstanceOf(RuntimeException.class);
                 });
     }
 
-    /** Recupero per nome: il proxy dello scope refresh non espone il tipo generico della lista. */
-    @SuppressWarnings("unchecked")
-    private static List<NamedClientMcpTransport> transports(ApplicationContext context) {
-        return context.getBean(BEAN_NAME, List.class);
-    }
-
-    private static McpClientTransport transport(ApplicationContext context) {
-        return transports(context).getFirst().transport();
+    private static DvnsMcpClient dvns(ApplicationContext context) {
+        return context.getBean(DvnsMcpConfig.CLIENT_BEAN_NAME, DvnsMcpClient.class);
     }
 
     private void handle(HttpExchange exchange) throws IOException {
