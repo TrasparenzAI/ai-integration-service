@@ -175,11 +175,11 @@ public class ChatStreamController {
                         e -> log.warn("Timeout durante lo streaming AI"));
     }
 
-    private OllamaChatOptions buildOptions(String model) {
-        OllamaChatOptions base = OllamaChatOptions.fromOptions(
-                (OllamaChatOptions) chatModel.getDefaultOptions()
-        );
-        base.setModel(model);
+    private OllamaChatOptions.Builder buildOptions(String model) {
+        OllamaChatOptions.Builder base = ((OllamaChatOptions) chatModel.getDefaultOptions()).mutate();
+        if (model != null && !model.isBlank()) {
+            base.model(model);
+        }
         return base;
     }
 
@@ -493,7 +493,7 @@ public class ChatStreamController {
                 .flatMap(rmr -> convertToMessages(rmr).stream())  // flatMap invece di map
                 .toList();
         var promptSpec = this.chatClient.prompt().messages(messages).toolCallbacks(wrapped);
-        OllamaChatOptions options = buildOptions(body.model());
+        OllamaChatOptions.Builder options = buildOptions(body.model());
         if (options != null) promptSpec = promptSpec.options(options);
         return createSseFlux(promptSpec.stream().chatResponse(), correlationId);
     }
@@ -513,7 +513,7 @@ public class ChatStreamController {
             return Flux.just(ServerSentEvent.<Chunk>builder().event("error").data(new Chunk(null, "Parametro 'message' obbligatorio")).build());
         }
         var promptSpec = this.chatClient.prompt().user(message).toolCallbacks(wrapped);
-        OllamaChatOptions options = buildOptions(model);
+        OllamaChatOptions.Builder options = buildOptions(model);
         if (options != null) promptSpec = promptSpec.options(options);
         return createSseFlux(promptSpec.stream().chatResponse(), correlationId);
     }
@@ -537,7 +537,7 @@ public class ChatStreamController {
         history.add(buildUserMessage(textPrompt, files, "it"));
 
         var promptSpec = this.chatClient.prompt().messages(history);
-        OllamaChatOptions options = buildOptions(body.model());
+        OllamaChatOptions.Builder options = buildOptions(body.model());
         if (options != null) promptSpec = promptSpec.options(options);
         return new DeepChatResponse(promptSpec.call().content());
     }
@@ -562,7 +562,7 @@ public class ChatStreamController {
         history.add(buildUserMessage(textPrompt, files, "it"));
 
         var promptSpec = this.chatClient.prompt().messages(history).toolCallbacks(wrapped);
-        OllamaChatOptions options = buildOptions(body.model());
+        OllamaChatOptions.Builder options = buildOptions(body.model());
         if (options != null) promptSpec = promptSpec.options(options);
         return createSseFlux(promptSpec.stream().chatResponse(), correlationId);
     }
@@ -583,7 +583,7 @@ public class ChatStreamController {
 
         log.info("[POST /api/chat/image/upload] message='{}', files={}", message, files != null ? files.size() : 0);
         var promptSpec = this.chatClient.prompt().messages(List.of(buildUserMessageFromMultipart(message, files, "it")));
-        OllamaChatOptions options = buildOptions(model);
+        OllamaChatOptions.Builder options = buildOptions(model);
         if (options != null) promptSpec = promptSpec.options(options);
         return new DeepChatResponse(promptSpec.call().content());
     }
@@ -606,7 +606,7 @@ public class ChatStreamController {
         }
 
         var promptSpec = this.chatClient.prompt().user(prompt);
-        OllamaChatOptions options = buildOptions(body != null ? body.model() : null);
+        OllamaChatOptions.Builder options = buildOptions(body != null ? body.model() : null);
         if (options != null) promptSpec = promptSpec.options(options);
         return promptSpec.call().content();
     }
@@ -622,7 +622,7 @@ public class ChatStreamController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Parametro 'message' obbligatorio");
         }
         var promptSpec = this.chatClient.prompt().user(effective);
-        OllamaChatOptions options = buildOptions(model);
+        OllamaChatOptions.Builder options = buildOptions(model);
         if (options != null) promptSpec = promptSpec.options(options);
         return promptSpec.call().content();
     }
