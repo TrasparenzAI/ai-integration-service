@@ -5,20 +5,22 @@
 	<parent>
 		<groupId>org.springframework.boot</groupId>
 		<artifactId>spring-boot-starter-parent</artifactId>
-		<version>4.0.5</version>
+		<version>4.0.10</version>
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
 	<groupId>it.cnr.anac.transparency</groupId>
 	<artifactId>ai-integration-service</artifactId>
-	<version>0.2.1</version>
+	<version>0.3.0</version>
 	<name>ai-integration-service</name>
 	<description>Servizio per l'interfacciamento dei componenti TrasparenzAI con Ollama</description>
  <properties>
         <java.version>25</java.version>
-        <spring-ai.version>2.0.0-M4</spring-ai.version>
-	 	<spring-cloud.version>2025.1.1</spring-cloud.version>
-        <jib.maven-plugin.version>3.5.1</jib.maven-plugin.version>
-        <springdoc-openapi.version>2.8.5</springdoc-openapi.version>
+        <spring-ai.version>2.0.3</spring-ai.version>
+	 	<spring-cloud.version>2025.1.5</spring-cloud.version>
+        <httpclient5.version>5.6.5</httpclient5.version>
+        <httpcore5.version>5.4.4</httpcore5.version>
+        <jib.maven-plugin.version>3.5.3</jib.maven-plugin.version>
+        <springdoc-openapi.version>3.0.3</springdoc-openapi.version>
         <!-- Ensure UTF-8 is used everywhere to avoid resource filtering encoding issues -->
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
@@ -188,7 +190,7 @@
                 <artifactId>jib-maven-plugin</artifactId>
                 <version>${jib.maven-plugin.version}</version>
                 <configuration>
-                    <from><image>eclipse-temurin:25-jre-alpine@sha256:cc3d9afe97719b612e15d09c048f86e104889816232c233e96c3a35cc5c551ee</image></from>
+                    <from><image>eclipse-temurin:25-jre-alpine@sha256:69c2a26e9894016e274c880fa542956d005b3755f84db765145185e87405bd89</image></from>
                     <container>
                         <creationTime>USE_CURRENT_TIMESTAMP</creationTime>
                         <mainClass>it.cnr.anac.transparency.ai_integration_service.AiIntegrationServiceApplication</mainClass>
