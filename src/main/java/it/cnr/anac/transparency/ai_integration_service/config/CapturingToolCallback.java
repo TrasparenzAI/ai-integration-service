@@ -40,15 +40,19 @@ public class CapturingToolCallback implements ToolCallback {
 
     @Override
     public String call(String toolInput) {
-        String result = delegate.call(toolInput);
+        String result = McpSessionRetry.conRiprova(chiamata(), () -> delegate.call(toolInput));
         store.capture(correlationId, delegate.getToolDefinition().name(), toolInput, result);
         return result;
     }
 
     @Override
     public String call(String toolInput, ToolContext toolContext) {
-        String result = delegate.call(toolInput, toolContext);
+        String result = McpSessionRetry.conRiprova(chiamata(), () -> delegate.call(toolInput, toolContext));
         store.capture(correlationId, delegate.getToolDefinition().name(), toolInput, result);
         return result;
+    }
+
+    private String chiamata() {
+        return "Chiamata del tool " + delegate.getToolDefinition().name();
     }
 }

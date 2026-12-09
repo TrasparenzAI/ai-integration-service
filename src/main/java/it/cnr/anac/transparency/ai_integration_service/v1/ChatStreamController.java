@@ -22,6 +22,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import it.cnr.anac.transparency.ai_integration_service.clients.WhisperClient;
 import it.cnr.anac.transparency.ai_integration_service.config.CapturingToolCallback;
+import it.cnr.anac.transparency.ai_integration_service.config.McpSessionRetry;
 import it.cnr.anac.transparency.ai_integration_service.config.SseEmitterProperties;
 import it.cnr.anac.transparency.ai_integration_service.config.ToolResultStore;
 import it.cnr.anac.transparency.ai_integration_service.service.TtsService;
@@ -479,15 +480,24 @@ public class ChatStreamController {
     // Endpoint streaming testo puro
     // -------------------------------------------------------------------------
 
+    /**
+     * Tool dei server MCP, avvolti per registrarne i risultati nella correlazione indicata. Se il
+     * server MCP è stato riavviato e non riconosce più la sessione, la richiesta viene ripetuta
+     * una volta con la nuova sessione.
+     */
+    private ToolCallback[] toolCallbacks(String correlationId) {
+        return Arrays.stream(McpSessionRetry.conRiprova("Elenco dei tool MCP",
+                        mcpToolCallbackProvider::getToolCallbacks))
+                .map(cb -> new CapturingToolCallback(cb, toolResultStore, correlationId))
+                .toArray(ToolCallback[]::new);
+    }
+
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<Chunk>> postStream(@RequestBody StreamRequest body) {
         log.debug("[POST /stream] model={}", body.model());
         // Crea correlationId e callback wrappati per questa request
         String correlationId = toolResultStore.createCorrelation();
-        ToolCallback[] wrapped = Arrays.stream(
-                        mcpToolCallbackProvider.getToolCallbacks())
-                .map(cb -> new CapturingToolCallback(cb, toolResultStore, correlationId))
-                .toArray(ToolCallback[]::new);
+        ToolCallback[] wrapped = toolCallbacks(correlationId);
 
         List<Message> messages = Arrays.stream(body.messages())
                 .flatMap(rmr -> convertToMessages(rmr).stream())  // flatMap invece di map
@@ -504,10 +514,7 @@ public class ChatStreamController {
             @RequestParam(name = "model", required = false) String model) {
         // Crea correlationId e callback wrappati per questa request
         String correlationId = toolResultStore.createCorrelation();
-        ToolCallback[] wrapped = Arrays.stream(
-                        mcpToolCallbackProvider.getToolCallbacks())
-                .map(cb -> new CapturingToolCallback(cb, toolResultStore, correlationId))
-                .toArray(ToolCallback[]::new);
+        ToolCallback[] wrapped = toolCallbacks(correlationId);
 
         if (!StringUtils.hasText(message)) {
             return Flux.just(ServerSentEvent.<Chunk>builder().event("error").data(new Chunk(null, "Parametro 'message' obbligatorio")).build());
@@ -546,10 +553,7 @@ public class ChatStreamController {
     public Flux<ServerSentEvent<Chunk>> chatWithImageJsonStream(@RequestBody ImageRequest body) {
         // Crea correlationId e callback wrappati per questa request
         String correlationId = toolResultStore.createCorrelation();
-        ToolCallback[] wrapped = Arrays.stream(
-                        mcpToolCallbackProvider.getToolCallbacks())
-                .map(cb -> new CapturingToolCallback(cb, toolResultStore, correlationId))
-                .toArray(ToolCallback[]::new);
+        ToolCallback[] wrapped = toolCallbacks(correlationId);
 
         ImageMessageRequest lastUserMsg = findLastUserMessage(body.messages());
         String textPrompt = lastUserMsg != null ? lastUserMsg.text() : "";
