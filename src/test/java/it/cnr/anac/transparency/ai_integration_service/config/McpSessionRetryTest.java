@@ -59,16 +59,20 @@ class McpSessionRetryTest {
     @BeforeEach
     void avvia() throws IOException {
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-        server.createContext("/mcp", this::gestisci);
+        server.createContext("/mcp", exchange -> gestisci(exchange, generazione, ""));
         server.start();
-        client = McpClient.sync(WebClientStreamableHttpTransport.builder(WebClient.builder()
+        client = client(server);
+        client.initialize();
+    }
+
+    private static McpSyncClient client(HttpServer server) {
+        return McpClient.sync(WebClientStreamableHttpTransport.builder(WebClient.builder()
                         .baseUrl("http://localhost:" + server.getAddress().getPort()))
                         .endpoint("/mcp")
                         .build())
                 .requestTimeout(Duration.ofSeconds(10))
                 .initializationTimeout(Duration.ofSeconds(10))
                 .build();
-        client.initialize();
     }
 
     @AfterEach
@@ -111,6 +115,43 @@ class McpSessionRetryTest {
     }
 
     @Test
+    void elencoDeiToolConDueServerCheHannoPersoLaSessione() throws IOException {
+        HttpServer secondoServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        AtomicInteger generazioneSecondo = new AtomicInteger(1);
+        secondoServer.createContext("/mcp", exchange -> gestisci(exchange, generazioneSecondo, "dvns"));
+        secondoServer.start();
+        McpSyncClient secondoClient = client(secondoServer);
+        try {
+            secondoClient.initialize();
+            SyncMcpToolCallbackProvider provider = SyncMcpToolCallbackProvider.builder()
+                    .mcpClients(client, secondoClient).build();
+            assertThat(provider.getToolCallbacks()).hasSize(2);
+
+            riavviaServer();
+            generazioneSecondo.incrementAndGet();
+            provider.invalidateCache();
+
+            ToolCallback[] tool = McpSessionRetry.conRiprova("test", provider::getToolCallbacks);
+            assertThat(tool).extracting(t -> t.getToolDefinition().name())
+                    .containsExactlyInAnyOrder("cerca", "dvns_cerca");
+        } finally {
+            secondoClient.closeGracefully();
+            secondoServer.stop(0);
+        }
+    }
+
+    @Test
+    void riproveLimitate() {
+        AtomicInteger tentativi = new AtomicInteger();
+
+        assertThatThrownBy(() -> McpSessionRetry.conRiprova("test", () -> {
+            tentativi.incrementAndGet();
+            throw new RuntimeException(McpSessionRetry.SESSIONE_TERMINATA);
+        })).hasMessage(McpSessionRetry.SESSIONE_TERMINATA);
+        assertThat(tentativi).hasValue(1 + McpSessionRetry.RIPROVE);
+    }
+
+    @Test
     void altriErroriNonVengonoRipetuti() {
         AtomicInteger tentativi = new AtomicInteger();
 
@@ -126,11 +167,17 @@ class McpSessionRetryTest {
     }
 
     /** Server MCP minimo: sessioni per generazione, 404 per una sessione di una generazione precedente. */
-    private void gestisci(HttpExchange exchange) throws IOException {
-        String sessioneAttuale = "sessione-" + generazione.get();
+    private void gestisci(HttpExchange exchange, AtomicInteger generazione, String prefisso) throws IOException {
+        String sessioneAttuale = prefisso + "sessione-" + generazione.get();
         String sessione = exchange.getRequestHeaders().getFirst("Mcp-Session-Id");
+        if ("GET".equals(exchange.getRequestMethod())) {
+            // nessuno stream SSE dal server: la GET in background del client non deve poter
+            // ricevere il 404 e riaprire la sessione da sola, al posto della richiesta del test
+            rispondi(exchange, 405, null);
+            return;
+        }
         if (!"POST".equals(exchange.getRequestMethod())) {
-            rispondi(exchange, sessione == null || sessione.equals(sessioneAttuale) ? 405 : 404, null);
+            rispondi(exchange, sessione == null || sessione.equals(sessioneAttuale) ? 200 : 404, null);
             return;
         }
         String richiesta = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -145,7 +192,8 @@ class McpSessionRetryTest {
             rispondi(exchange, 202, null);
         } else if (richiesta.contains("\"method\":\"tools/list\"")) {
             rispondi(exchange, 200, risultato(richiesta, """
-                    {"tools":[{"name":"cerca","description":"Cerca","inputSchema":{"type":"object"}}]}"""));
+                    {"tools":[{"name":"%scerca","description":"Cerca","inputSchema":{"type":"object"}}]}"""
+                    .formatted(prefisso.isEmpty() ? "" : prefisso + "_")));
         } else if (richiesta.contains("\"method\":\"tools/call\"")) {
             chiamateTool.incrementAndGet();
             rispondi(exchange, 200, risultato(richiesta, """

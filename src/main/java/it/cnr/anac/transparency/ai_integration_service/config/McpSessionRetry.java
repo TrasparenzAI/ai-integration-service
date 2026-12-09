@@ -21,12 +21,18 @@ import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Ripete una volta un'operazione verso un server MCP quando fallisce perché il server non
- * riconosce più la sessione, ad esempio dopo un suo riavvio.
+ * Ripete un'operazione verso i server MCP quando fallisce perché un server non riconosce più
+ * la sessione, ad esempio dopo un suo riavvio.
  *
  * <p>In quel caso il server risponde 404 e l'SDK MCP invalida la sessione e ne apre una nuova,
- * ma fa fallire la richiesta in corso con "MCP session with server terminated". Al secondo
- * tentativo la richiesta usa la nuova sessione.</p>
+ * ma fa fallire la richiesta in corso con "MCP session with server terminated". Al tentativo
+ * successivo la richiesta usa la nuova sessione.</p>
+ *
+ * <p>Le riprove sono {@value #RIPROVE}: l'elenco dei tool interroga uno dopo l'altro tutti i
+ * server MCP configurati (il principale e, se attivo, DVNS), che possono aver perso entrambi la
+ * sessione; inoltre, con più richieste in volo sulla vecchia sessione, l'SDK può chiudere anche
+ * la nuova sessione quando arriva un secondo 404 in ritardo. I tool del mcp-server sono di sola
+ * lettura, quindi ripetere una chiamata già arrivata al server non ha effetti collaterali.</p>
  */
 @Slf4j
 public final class McpSessionRetry {
@@ -34,20 +40,27 @@ public final class McpSessionRetry {
     /** Messaggio con cui l'SDK MCP fa fallire le richieste in corso quando la sessione viene chiusa. */
     static final String SESSIONE_TERMINATA = "MCP session with server terminated";
 
+    /** Numero massimo di riprove dopo il primo tentativo. */
+    static final int RIPROVE = 2;
+
     private McpSessionRetry() {
     }
 
-    /** Esegue l'operazione e, se fallisce per la sessione MCP persa, la ripete una sola volta. */
+    /**
+     * Esegue l'operazione e, se fallisce per la sessione MCP persa, la ripete al massimo
+     * {@value #RIPROVE} volte. Gli altri errori vengono propagati subito.
+     */
     public static <T> T conRiprova(String operazione, Supplier<T> azione) {
-        try {
-            return azione.get();
-        } catch (RuntimeException e) {
-            if (!sessioneMcpPersa(e)) {
-                throw e;
+        for (int riprova = 1; ; riprova++) {
+            try {
+                return azione.get();
+            } catch (RuntimeException e) {
+                if (riprova > RIPROVE || !sessioneMcpPersa(e)) {
+                    throw e;
+                }
+                log.warn("{}: sessione MCP non più valida sul server, nuovo tentativo ({}/{}) con una nuova sessione",
+                        operazione, riprova, RIPROVE);
             }
-            log.warn("{}: sessione MCP non più valida sul server, nuovo tentativo con una nuova sessione",
-                    operazione);
-            return azione.get();
         }
     }
 

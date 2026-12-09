@@ -483,7 +483,7 @@ public class ChatStreamController {
     /**
      * Tool dei server MCP, avvolti per registrarne i risultati nella correlazione indicata. Se il
      * server MCP è stato riavviato e non riconosce più la sessione, la richiesta viene ripetuta
-     * una volta con la nuova sessione.
+     * con la nuova sessione (vedi {@link McpSessionRetry}).
      */
     private ToolCallback[] toolCallbacks(String correlationId) {
         return Arrays.stream(McpSessionRetry.conRiprova("Elenco dei tool MCP",
